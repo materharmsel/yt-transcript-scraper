@@ -1,0 +1,26 @@
+# Scratch / test outputs
+test-out/
+out/
+transcripts/
+*.md.bak
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.pytest_cache/
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Local secrets / per-machine
+.env
+.env.local
+
+# Claude Code
+CLAUDE.md

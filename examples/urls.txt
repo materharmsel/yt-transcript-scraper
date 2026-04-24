@@ -1,0 +1,7 @@
+# One YouTube URL per line. Blank lines and comment lines (starting with #) are ignored
+# by the regex-based extractor — it only picks URLs that match youtube.com or youtu.be.
+# Mix and match video URLs, Shorts, and playlist URLs freely.
+
+https://www.youtube.com/watch?v=jNQXAC9IVRw
+# https://www.youtube.com/playlist?list=PLxxxxx
+# https://youtu.be/dQw4w9WgXcQ

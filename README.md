@@ -1,31 +1,36 @@
 # yt-transcript-scraper
 
-A Claude Code skill that extracts YouTube video metadata and transcripts into structured Markdown files — ready for ingestion into an LLM wiki / RAG system.
+A Claude skill that extracts YouTube video metadata and transcripts into structured Markdown files — ready for ingestion into an LLM wiki / RAG system.
 
 - **Free & fast** — uses `yt-dlp`, no API keys, no quotas
 - **Bulk input** — single URLs, multiple URLs, YouTube playlists, or `.txt` / `.csv` / `.xlsx` files with URLs
 - **Structured output** — YAML frontmatter + chapter-aware transcript with timestamped paragraphs
 - **Resume-safe** — rerunning skips videos already scraped (dedupe on video ID)
+- **Runs on three surfaces** — Claude Code (local CLI/IDE), Claude.ai webchat (Pro/Max+), and Claude Cowork (desktop agent)
 
-## Quick install
+## Install — pick your surface
 
-### Windows (PowerShell)
+### 1. Claude Code (local CLI / IDE)
+
+Best for: bulk runs, persistent local output, no rate-limit risk.
+
+#### Windows (PowerShell)
 
 ```powershell
-git clone <your-repo-url> yt-transcript-scraper
+git clone https://github.com/materharmsel/yt-transcript-scraper yt-transcript-scraper
 cd yt-transcript-scraper
 powershell -ExecutionPolicy Bypass -File .\scripts\install.ps1
 ```
 
-### macOS / Linux / Git Bash
+#### macOS / Linux / Git Bash
 
 ```bash
-git clone <your-repo-url> yt-transcript-scraper
+git clone https://github.com/materharmsel/yt-transcript-scraper yt-transcript-scraper
 cd yt-transcript-scraper
 ./scripts/install.sh
 ```
 
-That's it. The skill is now available in **any** Claude Code session on this machine.
+The skill is now available in **any** Claude Code session on this machine.
 
 **Developer mode** (live edits in the repo reflect immediately in the installed skill):
 
@@ -46,6 +51,36 @@ That's it. The skill is now available in **any** Claude Code session on this mac
 ```bash
 ./scripts/install.sh --uninstall
 ```
+
+### 2. Claude.ai webchat (Pro / Max / Team / Enterprise)
+
+Best for: using the skill from any device (browser, mobile, desktop chat app) without installing anything locally.
+
+1. Build the upload bundle (produces `dist/yt-transcript-skill.zip`):
+
+   ```powershell
+   .\scripts\build-zip.ps1     # Windows
+   ```
+
+   ```bash
+   ./scripts/build-zip.sh      # macOS / Linux
+   ```
+
+2. In Claude.ai go to **Settings → Capabilities → Skills → Upload skill** and select the zip.
+3. The skill is now available in any new chat — start a conversation and ask to scrape a URL. Output `.md` files appear as downloads in the chat.
+
+> Note: webchat runs the script in Anthropic's shared code-execution sandbox. YouTube may rate-limit Anthropic's egress on heavy use — for bulk playlists prefer Claude Code or Cowork.
+
+### 3. Claude Cowork (desktop agent — all paid plans)
+
+Best for: a persistent local workflow where Claude organises transcripts into a folder you've connected.
+
+1. Build the bundle as in step 2 above (`dist/yt-transcript-skill.zip`).
+2. In the Cowork desktop app, open plugins/skills and upload the zip.
+3. **Connect an output folder** in Cowork (e.g. `D:\wiki\yt`) so the skill has somewhere to write.
+4. Ask Claude to scrape; files land in the connected folder on your disk.
+
+> Cowork uses your machine's own network egress, so YouTube rate-limiting behaves the same as in Claude Code (low risk).
 
 ## Usage
 
@@ -118,9 +153,12 @@ yt-transcript-scraper/
 │   ├── scrape.py             # main script (auto-installs yt-dlp on first run)
 │   └── README.md             # skill-level doc
 ├── scripts/
-│   ├── install.ps1           # Windows installer (copy or -Symlink)
-│   └── install.sh            # Unix installer (--symlink / --uninstall)
+│   ├── install.ps1           # Windows installer for Claude Code (copy or -Symlink)
+│   ├── install.sh            # Unix installer for Claude Code (--symlink / --uninstall)
+│   ├── build-zip.ps1         # Windows: build upload bundle for webchat / Cowork
+│   └── build-zip.sh          # Unix: build upload bundle for webchat / Cowork
 ├── examples/                 # sample input files (urls.txt etc.)
+├── dist/                     # gitignored — output of build-zip.*
 ├── test-out/                 # gitignored scratch output
 └── README.md                 # this file
 ```

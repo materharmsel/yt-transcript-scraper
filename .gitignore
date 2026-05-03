@@ -4,6 +4,9 @@ out/
 transcripts/
 *.md.bak
 
+# Build artefacts (skill upload bundle)
+dist/
+
 # Python
 __pycache__/
 *.py[cod]

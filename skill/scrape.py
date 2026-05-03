@@ -135,6 +135,15 @@ def expand_playlists(urls: list[str]) -> list[str]:
 _TS_RE = re.compile(r"(\d{2}):(\d{2}):(\d{2})\.(\d{3})")
 
 
+def _trim_overlap(prev: str, curr: str, min_len: int = 8) -> str:
+    """Remove from curr's start any text that already ends prev (rolling-sub overlap)."""
+    max_check = min(len(prev), len(curr))
+    for n in range(max_check, min_len - 1, -1):
+        if prev.endswith(curr[:n]):
+            return curr[n:].lstrip()
+    return curr
+
+
 def parse_vtt(vtt_text: str) -> list[tuple[float, str]]:
     """Return list of (start_seconds, text) cues with duplicates/noise stripped."""
     cues: list[tuple[float, str]] = []
@@ -145,9 +154,16 @@ def parse_vtt(vtt_text: str) -> list[tuple[float, str]]:
     def flush():
         nonlocal current_start, current_lines
         if current_start is not None and current_lines:
-            # strip inline <00:00:00.000><c> tags used by auto-subs
-            joined = " ".join(current_lines)
-            joined = re.sub(r"<[^>]+>", "", joined)
+            # strip inline <00:00:00.000><c> tags per line
+            clean = [re.sub(r"<[^>]+>", "", ln) for ln in current_lines]
+            # remove consecutive duplicate/overlapping lines within the cue
+            deduped = [clean[0]]
+            for ln in clean[1:]:
+                remainder = _trim_overlap(deduped[-1], ln)
+                if remainder:
+                    deduped.append(remainder)
+                # empty remainder means ln was fully covered by deduped[-1]
+            joined = " ".join(deduped)
             joined = re.sub(r"\s+", " ", joined).strip()
             if joined and joined not in seen_lines:
                 seen_lines.add(joined)
@@ -173,13 +189,23 @@ def parse_vtt(vtt_text: str) -> list[tuple[float, str]]:
         current_lines.append(line)
     flush()
 
-    # Auto-subs often emit rolling duplicates where each cue repeats the last word.
-    # Dedupe by keeping only cues whose text isn't a prefix of the next cue's text.
+    # Pass 1: drop cues that are a strict prefix of the next cue.
     cleaned: list[tuple[float, str]] = []
     for i, (t, txt) in enumerate(cues):
         if i + 1 < len(cues) and cues[i + 1][1].startswith(txt):
             continue
         cleaned.append((t, txt))
+
+    # Pass 2: trim suffix-prefix overlaps (YouTube rolling auto-subs repeat the
+    # tail of the previous cue at the start of the next one).
+    if cleaned:
+        trimmed: list[tuple[float, str]] = [cleaned[0]]
+        for t, txt in cleaned[1:]:
+            txt = _trim_overlap(trimmed[-1][1], txt)
+            if txt:
+                trimmed.append((t, txt))
+        cleaned = trimmed
+
     return cleaned
 
 
@@ -187,7 +213,7 @@ def group_paragraphs(
     cues: list[tuple[float, str]],
     chapters: list[dict] | None,
     gap_threshold: float = 3.0,
-    max_duration: float = 30.0,
+    max_duration: float = 90.0,
 ) -> list[tuple[float, str, str | None]]:
     """Return list of (start, text, chapter_title)."""
     if not cues:
@@ -358,11 +384,11 @@ def render_markdown(info: dict, paragraphs: list[tuple[float, str, str | None]])
         ts = hms(start)
         if chapter != last_chapter and chapter:
             fm_lines.append(f"### [{ts}] {chapter}")
+            fm_lines.append("")
             last_chapter = chapter
+            fm_lines.append(text)
         else:
-            fm_lines.append(f"### [{ts}]")
-        fm_lines.append("")
-        fm_lines.append(text)
+            fm_lines.append(f"**[{ts}]** {text}")
         fm_lines.append("")
 
     return "\n".join(fm_lines).rstrip() + "\n"

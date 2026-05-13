@@ -62,6 +62,37 @@ def classify_scrape_output(stdout: str) -> ScrapeStatus:
     return "error", err_line
 
 
+import datetime as dt
+
+LOCK_STALE_AFTER = dt.timedelta(minutes=30)
+
+
+def acquire_lock(path: Path) -> bool:
+    """Try to claim the lock. Returns True on success, False if another fresh worker holds it."""
+    if path.exists():
+        try:
+            content = path.read_text(encoding="utf-8").strip()
+            _, ts = content.split("\t", 1)
+            held_at = dt.datetime.fromisoformat(ts)
+            if dt.datetime.now(dt.timezone.utc) - held_at < LOCK_STALE_AFTER:
+                return False
+        except (ValueError, OSError):
+            pass  # Corrupted lock: treat as stale.
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        f"{os.getpid()}\t{dt.datetime.now(dt.timezone.utc).isoformat()}",
+        encoding="utf-8",
+    )
+    return True
+
+
+def release_lock(path: Path) -> None:
+    try:
+        path.unlink()
+    except FileNotFoundError:
+        pass
+
+
 def write_queue(path: Path, rows: Iterable[QueueRow]) -> None:
     """Atomically replace queue.tsv with the given rows."""
     path.parent.mkdir(parents=True, exist_ok=True)

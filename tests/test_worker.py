@@ -86,3 +86,33 @@ def test_classify_other_error():
     status, reason = worker.classify_scrape_output(out)
     assert status == "error"
     assert "403" in reason
+
+
+import datetime as dt
+
+
+def test_acquire_lock_when_absent(tmp_path: Path):
+    lock = tmp_path / "worker.lock"
+    assert worker.acquire_lock(lock) is True
+    assert lock.exists()
+
+
+def test_acquire_lock_fails_when_fresh(tmp_path: Path):
+    lock = tmp_path / "worker.lock"
+    fresh = dt.datetime.now(dt.timezone.utc).isoformat()
+    lock.write_text(f"99999\t{fresh}", encoding="utf-8")
+    assert worker.acquire_lock(lock) is False
+
+
+def test_acquire_lock_steals_stale(tmp_path: Path):
+    lock = tmp_path / "worker.lock"
+    stale = (dt.datetime.now(dt.timezone.utc) - dt.timedelta(hours=2)).isoformat()
+    lock.write_text(f"99999\t{stale}", encoding="utf-8")
+    assert worker.acquire_lock(lock) is True
+
+
+def test_release_lock_removes_file(tmp_path: Path):
+    lock = tmp_path / "worker.lock"
+    worker.acquire_lock(lock)
+    worker.release_lock(lock)
+    assert not lock.exists()

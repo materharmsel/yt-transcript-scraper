@@ -134,3 +134,86 @@ def write_queue(path: Path, rows: Iterable[QueueRow]) -> None:
     body = "".join(f"{url}\t{out}\t{attempts}\n" for url, out, attempts in rows)
     tmp.write_text(body, encoding="utf-8")
     os.replace(tmp, path)
+
+
+import subprocess
+import sys
+
+SKILL_DIR = Path(__file__).resolve().parent
+QUEUE_DIR = Path.home() / ".claude" / "yt-queue"
+QUEUE_FILE = QUEUE_DIR / "queue.tsv"
+FAILED_FILE = QUEUE_DIR / "failed.tsv"
+LOG_FILE = QUEUE_DIR / "worker.log"
+LOCK_FILE = QUEUE_DIR / "worker.lock"
+# After install both files are co-located; in the dev repo scrape.py lives in skill/.
+SCRAPE_PY = SKILL_DIR / "scrape.py"
+if not SCRAPE_PY.exists():
+    SCRAPE_PY = SKILL_DIR / "skill" / "scrape.py"
+
+
+def append_failed(path: Path, row: FailedRow) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    url, out_dir, reason, ts = row
+    with path.open("a", encoding="utf-8") as f:
+        f.write(f"{url}\t{out_dir}\t{reason}\t{ts}\n")
+
+
+def log(msg: str) -> None:
+    LOG_FILE.parent.mkdir(parents=True, exist_ok=True)
+    line = f"{dt.datetime.now(dt.timezone.utc).isoformat()}\t{msg}\n"
+    with LOG_FILE.open("a", encoding="utf-8") as f:
+        f.write(line)
+
+
+def run_scrape(url: str, output_dir: str) -> str:
+    """Invoke scrape.py for one URL, return combined stdout+stderr."""
+    proc = subprocess.run(
+        [sys.executable, str(SCRAPE_PY), url, "--output-dir", output_dir, "--workers", "1"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+    )
+    return (proc.stdout or "") + (proc.stderr or "")
+
+
+def main() -> int:
+    if not acquire_lock(LOCK_FILE):
+        log("skipped: another worker holds the lock")
+        return 0
+    try:
+        rows = read_queue(QUEUE_FILE)
+        if not rows:
+            log("no work")
+            return 0
+        log(f"start: {len(rows)} row(s) in queue")
+        survivors: list[QueueRow] = []
+        i = 0
+        aborted = False
+        while i < len(rows):
+            row = rows[i]
+            keep, failed = process_row(row, run_scrape)
+            if failed:
+                append_failed(FAILED_FILE, failed)
+                log(f"failed: {row[0]} -> {failed[2]}")
+            if keep is not None and keep == row:
+                # rate-limited: keep this and all remaining rows untouched, abort batch
+                survivors.extend(rows[i:])
+                log(f"rate-limited on {row[0]}; {len(rows) - i} row(s) deferred to next run")
+                aborted = True
+                break
+            if keep is not None:
+                survivors.append(keep)
+                log(f"retry-later: {row[0]} (attempts={keep[2]})")
+            else:
+                log(f"done: {row[0]}")
+            i += 1
+        write_queue(QUEUE_FILE, survivors)
+        log(f"end: {'aborted' if aborted else 'complete'}, {len(survivors)} row(s) remain")
+        return 0
+    finally:
+        release_lock(LOCK_FILE)
+
+
+if __name__ == "__main__":
+    sys.exit(main())

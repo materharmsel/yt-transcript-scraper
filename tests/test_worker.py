@@ -43,3 +43,46 @@ def test_write_queue_is_atomic(tmp_path: Path):
     queue = tmp_path / "queue.tsv"
     worker.write_queue(queue, [("u", "d", 0)])
     assert not (tmp_path / "queue.tsv.tmp").exists()
+
+
+def test_classify_ok():
+    assert worker.classify_scrape_output(
+        "[run] 1 video(s), output: d:/out, workers: 1\n"
+        "[ok]   (1/1) abc123 -> 2026-05-13_chan_title__abc123.md\n"
+        "[done] ok=1 skip=0 nocaps=0 error=0\n"
+    ) == ("ok", "")
+
+
+def test_classify_skip():
+    assert worker.classify_scrape_output(
+        "[skip] (1/1) abc123 already exists: ...\n"
+        "[done] ok=0 skip=1 nocaps=0 error=0\n"
+    ) == ("skip", "")
+
+
+def test_classify_nocaps():
+    assert worker.classify_scrape_output(
+        "[warn] (1/1) abc (Title): no captions available\n"
+        "[done] ok=0 skip=0 nocaps=1 error=0\n"
+    ) == ("nocaps", "")
+
+
+def test_classify_429():
+    out = (
+        "ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests\n"
+        "[err]  (1/1) https://youtu.be/abc: ERROR: Unable to download video subtitles for 'en': HTTP Error 429: Too Many Requests\n"
+        "[done] ok=0 skip=0 nocaps=0 error=1\n"
+    )
+    status, reason = worker.classify_scrape_output(out)
+    assert status == "rate_limited"
+    assert "429" in reason
+
+
+def test_classify_other_error():
+    out = (
+        "[err]  (1/1) https://youtu.be/abc: HTTP Error 403: Forbidden\n"
+        "[done] ok=0 skip=0 nocaps=0 error=1\n"
+    )
+    status, reason = worker.classify_scrape_output(out)
+    assert status == "error"
+    assert "403" in reason

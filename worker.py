@@ -31,6 +31,37 @@ def read_queue(path: Path) -> list[QueueRow]:
     return rows
 
 
+import re
+
+_OK_RE = re.compile(r"^\[ok\]", re.MULTILINE)
+_SKIP_RE = re.compile(r"^\[skip\]", re.MULTILINE)
+_NOCAPS_RE = re.compile(r"^\[warn\]", re.MULTILINE)
+_ERR_RE = re.compile(r"^\[err\][^\n]*", re.MULTILINE)
+_429_RE = re.compile(r"HTTP\s*Error\s*429", re.IGNORECASE)
+
+ScrapeStatus = tuple[str, str]  # (status, reason). status in {ok, skip, nocaps, rate_limited, error}
+
+
+def classify_scrape_output(stdout: str) -> ScrapeStatus:
+    """Map scrape.py stdout to a single status.
+
+    Precedence: ok > skip > nocaps > rate_limited > error. The scrape.py
+    invocation always targets a single URL, so at most one of ok/skip/nocaps
+    will appear; if none, an [err] line carries the reason.
+    """
+    if _OK_RE.search(stdout):
+        return "ok", ""
+    if _SKIP_RE.search(stdout):
+        return "skip", ""
+    if _NOCAPS_RE.search(stdout):
+        return "nocaps", ""
+    err_match = _ERR_RE.search(stdout)
+    err_line = err_match.group(0) if err_match else stdout.strip().splitlines()[-1] if stdout.strip() else ""
+    if _429_RE.search(stdout):
+        return "rate_limited", err_line
+    return "error", err_line
+
+
 def write_queue(path: Path, rows: Iterable[QueueRow]) -> None:
     """Atomically replace queue.tsv with the given rows."""
     path.parent.mkdir(parents=True, exist_ok=True)

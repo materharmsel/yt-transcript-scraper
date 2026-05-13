@@ -169,6 +169,42 @@ yt-transcript-scraper/
 - `yt-dlp` (auto-installed via pip on first run of the script)
 - Optional: `openpyxl` for `.xlsx` input (plain-regex fallback otherwise)
 
+## Background retry queue (Windows Claude Code)
+
+YouTube rate-limits subtitle downloads aggressively (HTTP 429). To handle this without manual retries, the skill ships an hourly Windows Task Scheduler worker.
+
+### One-time setup
+
+```powershell
+.\setup_task.ps1
+```
+
+Registers `YtTranscriptQueueWorker` to run hourly while you are logged in. No admin required.
+
+### How it works
+
+When Claude Code hits a 429 during scraping, it appends the failed URL + your `--output-dir` to `%USERPROFILE%\.claude\yt-queue\queue.tsv`. Every hour the worker drains the queue one URL at a time:
+
+- success / already-present → row removed, file lands in `--output-dir`
+- no captions available → row moved to `failed.tsv` (won't retry)
+- HTTP 429 again → row stays, batch aborts until next hour
+- other error → attempt counter; after 5 failures → `failed.tsv`
+
+### Diagnostics
+
+```powershell
+Get-Content "$env:USERPROFILE\.claude\yt-queue\worker.log" -Tail 20    # recent activity
+Get-Content "$env:USERPROFILE\.claude\yt-queue\queue.tsv"               # what's pending
+Get-Content "$env:USERPROFILE\.claude\yt-queue\failed.tsv"              # permanently failed
+Get-ScheduledTaskInfo -TaskName YtTranscriptQueueWorker                 # next/last run
+```
+
+### Remove
+
+```powershell
+Unregister-ScheduledTask -TaskName YtTranscriptQueueWorker -Confirm:$false
+```
+
 ## License
 
 MIT — do what you want.

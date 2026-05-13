@@ -93,6 +93,40 @@ def release_lock(path: Path) -> None:
         pass
 
 
+from typing import Callable, Optional
+
+MAX_ATTEMPTS = 5
+
+FailedRow = tuple[str, str, str, str]  # (url, output_dir, reason, iso_timestamp)
+
+
+def process_row(
+    row: QueueRow,
+    runner: Callable[[str, str], str],
+) -> tuple[Optional[QueueRow], Optional[FailedRow]]:
+    """Run scrape for one row, return (kept_row_or_None, failed_row_or_None).
+
+    Caller decides whether to halt the loop based on whether the returned
+    kept_row equals the input row (indicates rate_limited).
+    """
+    url, out_dir, attempts = row
+    stdout = runner(url, out_dir)
+    status, reason = classify_scrape_output(stdout)
+    now = dt.datetime.now(dt.timezone.utc).isoformat()
+
+    if status in ("ok", "skip"):
+        return None, None
+    if status == "nocaps":
+        return None, (url, out_dir, "nocaps", now)
+    if status == "rate_limited":
+        return row, None  # unchanged, signals caller to abort batch
+    # error
+    new_attempts = attempts + 1
+    if new_attempts >= MAX_ATTEMPTS:
+        return None, (url, out_dir, f"max-attempts: {reason}", now)
+    return (url, out_dir, new_attempts), None
+
+
 def write_queue(path: Path, rows: Iterable[QueueRow]) -> None:
     """Atomically replace queue.tsv with the given rows."""
     path.parent.mkdir(parents=True, exist_ok=True)

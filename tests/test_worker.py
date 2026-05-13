@@ -116,3 +116,45 @@ def test_release_lock_removes_file(tmp_path: Path):
     worker.acquire_lock(lock)
     worker.release_lock(lock)
     assert not lock.exists()
+
+
+def test_process_row_ok_removes_row():
+    def runner(url, out_dir):
+        return "[ok]   (1/1) abc -> 2026-05-13_x.md\n[done] ok=1 skip=0 nocaps=0 error=0\n"
+    keep, failed = worker.process_row(("https://youtu.be/abc", "d:/out", 0), runner)
+    assert keep is None
+    assert failed is None
+
+
+def test_process_row_nocaps_moves_to_failed():
+    def runner(url, out_dir):
+        return "[warn] (1/1) abc (T): no captions available\n[done] ok=0 skip=0 nocaps=1 error=0\n"
+    keep, failed = worker.process_row(("https://youtu.be/abc", "d:/out", 0), runner)
+    assert keep is None
+    assert failed is not None
+    assert failed[2] == "nocaps"
+
+
+def test_process_row_429_keeps_row_unchanged():
+    def runner(url, out_dir):
+        return "[err]  (1/1) https://youtu.be/abc: HTTP Error 429: Too Many Requests\n"
+    keep, failed = worker.process_row(("https://youtu.be/abc", "d:/out", 0), runner)
+    assert keep == ("https://youtu.be/abc", "d:/out", 0)
+    assert failed is None
+
+
+def test_process_row_other_error_increments_attempts():
+    def runner(url, out_dir):
+        return "[err]  (1/1) https://youtu.be/abc: HTTP Error 403: Forbidden\n"
+    keep, failed = worker.process_row(("https://youtu.be/abc", "d:/out", 2), runner)
+    assert keep == ("https://youtu.be/abc", "d:/out", 3)
+    assert failed is None
+
+
+def test_process_row_max_attempts_moves_to_failed():
+    def runner(url, out_dir):
+        return "[err]  (1/1) https://youtu.be/abc: HTTP Error 403: Forbidden\n"
+    keep, failed = worker.process_row(("https://youtu.be/abc", "d:/out", 4), runner)
+    assert keep is None
+    assert failed is not None
+    assert failed[2].startswith("max-attempts:")

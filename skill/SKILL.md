@@ -77,6 +77,29 @@ These prevent common failure modes — follow them exactly.
 - **If the script's own output reports a real error** (a Python traceback, an `[err]` line, an HTTP 429), surface that to the user verbatim. Don't paraphrase it into a guess.
 - **Webchat YouTube rate-limiting**: if you hit repeated HTTP 429s in webchat, tell the user: this skill works more reliably in Claude Code or Claude Cowork because YouTube sees the user's own IP rather than Anthropic's shared egress.
 
+## Step 6 — Queue 429-failed URLs (Windows Claude Code only)
+
+When `scrape.py` reports `HTTP Error 429: Too Many Requests` for one or more URLs in a batch, **do not** offer manual retry, `/schedule`, or `--workers 1` workarounds. Instead, queue them:
+
+1. Ensure `~/.claude/yt-queue/queue.tsv` exists (create empty if not). On Windows this is `$env:USERPROFILE\.claude\yt-queue\queue.tsv`.
+2. For each 429-failed URL, append one line: `<url>\t<absolute_output_dir>\t0` (tab-separated, ending with attempt-counter `0`).
+3. Tell the user concisely, e.g.:
+   > *"N URLs in de retry-queue gezet — verschijnen vanzelf in `<dir>` zodra YouTube de rate-limit lost (hourly retry via Task Scheduler)."*
+
+The user must have run `setup_task.ps1` once for the hourly drain to be active. If unsure, the user can verify with `Get-ScheduledTask -TaskName YtTranscriptQueueWorker`.
+
+**Applies only on Windows Claude Code.** On Cowork, webchat, or macOS/Linux Claude Code, fall back to the current behaviour: report the failure verbatim and let the user decide. The Task Scheduler component is Windows-only.
+
+## Step 7 — Queue status check
+
+When the user asks "hoe staat het ermee", "what's in the queue", "any pending scrapes", or similar:
+
+1. `Read` `~/.claude/yt-queue/queue.tsv` → count pending URLs, group by `output_dir`.
+2. `Read` `~/.claude/yt-queue/failed.tsv` → last ~10 permanently-failed URLs with their reason.
+3. `Read` `~/.claude/yt-queue/worker.log` (tail) → timestamp of the last run and its outcome.
+
+Summarise briefly. No subprocess calls needed — file reads only.
+
 ## Example
 
 User: "scrape https://www.youtube.com/watch?v=abc123 to d:/wiki/yt/"

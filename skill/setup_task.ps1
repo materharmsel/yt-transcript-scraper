@@ -3,8 +3,10 @@
 .SYNOPSIS
   Register (or refresh) the YtTranscriptQueueWorker scheduled task.
 .DESCRIPTION
-  Idempotent. Re-running replaces the task with current paths. Runs hourly,
-  user-context only (no admin / no stored password).
+  Idempotent. Re-running replaces the task with current paths. Triggers:
+    - Hourly repetition (catches up via StartWhenAvailable after sleep/off)
+    - At-logon (immediate run after wake-up / boot)
+  User-context only, no admin / no stored password.
 #>
 
 $ErrorActionPreference = "Stop"
@@ -26,7 +28,6 @@ $PythonExe = $PythonCmd.Source
 $QueueDir = Join-Path $env:USERPROFILE ".claude\yt-queue"
 New-Item -ItemType Directory -Path $QueueDir -Force | Out-Null
 
-# Remove existing task (idempotent).
 $existing = Get-ScheduledTask -TaskName $TaskName -ErrorAction SilentlyContinue
 if ($existing) {
   Unregister-ScheduledTask -TaskName $TaskName -Confirm:$false
@@ -38,8 +39,9 @@ $action = New-ScheduledTaskAction `
   -Argument "`"$WorkerPath`"" `
   -WorkingDirectory $SkillDir
 
-$trigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) `
+$hourlyTrigger = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) `
   -RepetitionInterval (New-TimeSpan -Hours 1)
+$logonTrigger = New-ScheduledTaskTrigger -AtLogOn -User $env:USERNAME
 
 $settings = New-ScheduledTaskSettingsSet `
   -AllowStartIfOnBatteries `
@@ -53,10 +55,10 @@ $principal = New-ScheduledTaskPrincipal -UserId $env:USERNAME -LogonType Interac
 Register-ScheduledTask `
   -TaskName $TaskName `
   -Action $action `
-  -Trigger $trigger `
+  -Trigger @($hourlyTrigger, $logonTrigger) `
   -Settings $settings `
   -Principal $principal `
-  -Description "Hourly drain of yt-transcript queue (~/.claude/yt-queue/queue.tsv)." | Out-Null
+  -Description "Hourly + on-logon drain of yt-transcript queue (~/.claude/yt-queue/queue.tsv)." | Out-Null
 
 Write-Host ""
 Write-Host "Registered scheduled task '$TaskName'."

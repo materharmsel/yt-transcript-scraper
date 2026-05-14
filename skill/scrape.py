@@ -31,6 +31,48 @@ except ImportError:
     subprocess.check_call([sys.executable, "-m", "pip", "install", "--quiet", "yt-dlp"])
     import yt_dlp  # type: ignore
 
+SKILL_DIR = Path(__file__).resolve().parent
+COOKIES_FILE = SKILL_DIR / "cookies.txt"
+POTOKEN_URL_FILE = SKILL_DIR / ".potoken-url"
+
+# Auto-install advanced anti-429 deps only if the user opted into PO-token or cookies.
+# - bgutil-ytdlp-pot-provider: yt-dlp plugin that talks to the BgUtils Docker server.
+# - curl_cffi: TLS-impersonation HTTP backend yt-dlp uses to avoid subtitle-endpoint 429s.
+if POTOKEN_URL_FILE.exists() or COOKIES_FILE.exists():
+    try:
+        from importlib.metadata import version as _pkg_version, PackageNotFoundError
+        for _pkg in ("bgutil-ytdlp-pot-provider", "curl-cffi"):
+            try:
+                _pkg_version(_pkg)
+            except PackageNotFoundError:
+                print(f"[setup] {_pkg} not found, installing...", flush=True)
+                subprocess.check_call(
+                    [sys.executable, "-m", "pip", "install", "--quiet", _pkg]
+                )
+    except Exception as e:
+        print(f"[warn] anti-429 plugin setup failed: {e}", flush=True)
+
+
+def _potoken_base_url() -> str | None:
+    if not POTOKEN_URL_FILE.exists():
+        return None
+    try:
+        base = POTOKEN_URL_FILE.read_text(encoding="utf-8").strip()
+    except OSError:
+        return None
+    return base or None
+
+
+def _build_extractor_args() -> dict:
+    """Player clients ordered cheapest-to-strictest for PO-token attestation.
+    'tv' currently does not require a PO-token; 'web_safari' and 'web' do.
+    yt-dlp falls through on failure, so we get a free attempt without PO first."""
+    args: dict = {"youtube": {"player_client": ["tv", "web_safari", "web"]}}
+    base = _potoken_base_url()
+    if base:
+        args["youtubepot-bgutilhttp"] = {"base_url": [base]}
+    return args
+
 YT_URL_RE = re.compile(
     r"(?:https?://)?(?:www\.|m\.)?"
     r"(?:youtube\.com/(?:watch\?v=|shorts/|embed/|playlist\?list=)|youtu\.be/)"
@@ -68,8 +110,21 @@ def fmt_date(yyyymmdd: str | None) -> str:
 
 # ---------------- Input normalisation ----------------
 
+def normalize_url(url: str) -> str:
+    """Strip YouTube tracking parameters (si, feature, t, pp, ...) that can
+    trigger subtitle-endpoint 429s. Keep only the canonical video / playlist
+    identifiers (v, list, index)."""
+    m = VIDEO_ID_RE.search(url)
+    if m:
+        return f"https://www.youtube.com/watch?v={m.group(1)}"
+    pl = PLAYLIST_RE.search(url)
+    if pl:
+        return f"https://www.youtube.com/playlist?list={pl.group(1)}"
+    return url
+
+
 def extract_urls_from_text(text: str) -> list[str]:
-    return [m.group(0) for m in YT_URL_RE.finditer(text)]
+    return [normalize_url(m.group(0)) for m in YT_URL_RE.finditer(text)]
 
 
 def read_file_urls(path: Path) -> list[str]:
@@ -276,7 +331,7 @@ def group_paragraphs(
 def fetch_info_and_subs(url: str, tmpdir: Path) -> tuple[dict, str | None]:
     """Return (info_dict, vtt_text_or_None)."""
     outtmpl = str(tmpdir / "%(id)s.%(ext)s")
-    opts = {
+    opts: dict = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
@@ -286,7 +341,17 @@ def fetch_info_and_subs(url: str, tmpdir: Path) -> tuple[dict, str | None]:
         "subtitleslangs": ["orig", "en", "en-orig"],
         "outtmpl": outtmpl,
         "extractor_retries": 3,
+        "extractor_args": _build_extractor_args(),
+        "sleep_interval_requests": 1,
+        "retries": 5,
+        "fragment_retries": 5,
+        # We only want metadata + subtitles. Don't abort if YouTube refuses to
+        # serve playable video formats (SABR streaming, DRM-flagged tv client).
+        "ignore_no_formats_error": True,
+        "allow_unplayable_formats": True,
     }
+    if COOKIES_FILE.exists():
+        opts["cookiefile"] = str(COOKIES_FILE)
     with yt_dlp.YoutubeDL(opts) as ydl:
         info = ydl.extract_info(url, download=True)
 

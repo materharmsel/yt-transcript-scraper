@@ -144,6 +144,71 @@ Paragraph of transcript text...
 
 Filename pattern: `YYYY-MM-DD_channel-slug_title-slug__<videoID>.md`
 
+## When you keep hitting HTTP 429
+
+YouTube has aggressive anti-bot defenses. If you see `HTTP Error 429: Too Many Requests` on multiple consecutive scrapes (and waiting an hour doesn't help), your session is **fingerprinted at the attestation layer** — it needs a Proof-of-Origin (PO) token, not just patience.
+
+Two one-time fixes get you back in:
+
+### 1. PO-token provider (Docker)
+
+The most effective fix. Runs the [BgUtils PO-token server](https://github.com/Brainicism/bgutil-ytdlp-pot-provider) in a local Docker container; `scrape.py` auto-detects it via `skill/.potoken-url`.
+
+Prerequisites: Docker Desktop installed and running.
+
+```powershell
+.\scripts\setup-potoken.ps1
+```
+
+Idempotent — re-run to refresh. The container restarts on reboot (`--restart unless-stopped`). Remove with `docker rm -f yt-bgutil-potoken`.
+
+### 2. Burner-account cookies (optional booster)
+
+Adds an authenticated session, which raises YouTube's per-IP limits substantially. Use a **burner Google account** — never your personal one. Export `cookies.txt` from an incognito window where you're logged in, then:
+
+```powershell
+.\scripts\import-cookies.ps1 -Path "C:\path\to\cookies.txt"
+```
+
+`scrape.py` picks up `skill/cookies.txt` automatically. Remove with `Remove-Item skill\cookies.txt`.
+
+## Background retry queue (Windows Claude Code)
+
+The skill ships a queue worker (`worker.py`) that drains 429-blocked URLs on its own schedule, so you don't manually retry. Claude appends URLs to `~/.claude/yt-queue/queue.tsv` when it hits a 429 during interactive scraping.
+
+### One-time setup
+
+After installing the skill:
+
+```powershell
+& "$env:USERPROFILE\.claude\skills\yt-transcript\setup_task.ps1"
+```
+
+Registers `YtTranscriptQueueWorker` to run **hourly + at every logon**, in your user context (no admin / no stored password). `StartWhenAvailable` catches up hourly ticks missed while the laptop was off.
+
+### How it handles 429
+
+- **Per-URL cooldown**: a 429 stamps a 4h cooldown on that URL in `queue.tsv` column 4. Other URLs keep being processed during that window.
+- **Global backoff**: consecutive runs that abort with 429 trigger exponential backoff (1h, 2h, 4h, capped at 6h) in `worker.state`. Workers within the window are no-ops and log `backoff-skip: until <iso>`.
+- **Offline-gap reset**: after >6h since the last run (sleep / shutdown), backoff is dropped — the first wake-up run always gets to try.
+- A single successful `ok`/`skip` resets the backoff counter.
+
+### Diagnostics
+
+```powershell
+Get-Content "$env:USERPROFILE\.claude\yt-queue\worker.log" -Tail 20   # recent activity
+Get-Content "$env:USERPROFILE\.claude\yt-queue\queue.tsv"             # what's pending
+Get-Content "$env:USERPROFILE\.claude\yt-queue\worker.state"          # current backoff
+Get-Content "$env:USERPROFILE\.claude\yt-queue\failed.tsv"            # permanently failed
+Get-ScheduledTaskInfo -TaskName YtTranscriptQueueWorker               # next/last run
+```
+
+### Remove
+
+```powershell
+Unregister-ScheduledTask -TaskName YtTranscriptQueueWorker -Confirm:$false
+```
+
 ## Project layout
 
 ```
@@ -151,12 +216,17 @@ yt-transcript-scraper/
 ├── skill/                    # source of truth — what gets installed
 │   ├── SKILL.md              # Claude Code skill manifest + trigger logic
 │   ├── scrape.py             # main script (auto-installs yt-dlp on first run)
+│   ├── worker.py             # background queue drain (Windows Task Scheduler)
+│   ├── setup_task.ps1        # registers the scheduled task
 │   └── README.md             # skill-level doc
 ├── scripts/
 │   ├── install.ps1           # Windows installer for Claude Code (copy or -Symlink)
 │   ├── install.sh            # Unix installer for Claude Code (--symlink / --uninstall)
+│   ├── setup-potoken.ps1     # Windows: start BgUtils PO-token Docker container
+│   ├── import-cookies.ps1    # Windows: install burner-account cookies.txt
 │   ├── build-zip.ps1         # Windows: build upload bundle for webchat / Cowork
 │   └── build-zip.sh          # Unix: build upload bundle for webchat / Cowork
+├── tests/                    # pytest suite for worker.py
 ├── examples/                 # sample input files (urls.txt etc.)
 ├── dist/                     # gitignored — output of build-zip.*
 ├── test-out/                 # gitignored scratch output
@@ -168,42 +238,6 @@ yt-transcript-scraper/
 - Python 3.9+
 - `yt-dlp` (auto-installed via pip on first run of the script)
 - Optional: `openpyxl` for `.xlsx` input (plain-regex fallback otherwise)
-
-## Background retry queue (Windows Claude Code)
-
-YouTube rate-limits subtitle downloads aggressively (HTTP 429). To handle this without manual retries, the skill ships an hourly Windows Task Scheduler worker.
-
-### One-time setup
-
-```powershell
-.\setup_task.ps1
-```
-
-Registers `YtTranscriptQueueWorker` to run hourly while you are logged in. No admin required.
-
-### How it works
-
-When Claude Code hits a 429 during scraping, it appends the failed URL + your `--output-dir` to `%USERPROFILE%\.claude\yt-queue\queue.tsv`. Every hour the worker drains the queue one URL at a time:
-
-- success / already-present → row removed, file lands in `--output-dir`
-- no captions available → row moved to `failed.tsv` (won't retry)
-- HTTP 429 again → row stays, batch aborts until next hour
-- other error → attempt counter; after 5 failures → `failed.tsv`
-
-### Diagnostics
-
-```powershell
-Get-Content "$env:USERPROFILE\.claude\yt-queue\worker.log" -Tail 20    # recent activity
-Get-Content "$env:USERPROFILE\.claude\yt-queue\queue.tsv"               # what's pending
-Get-Content "$env:USERPROFILE\.claude\yt-queue\failed.tsv"              # permanently failed
-Get-ScheduledTaskInfo -TaskName YtTranscriptQueueWorker                 # next/last run
-```
-
-### Remove
-
-```powershell
-Unregister-ScheduledTask -TaskName YtTranscriptQueueWorker -Confirm:$false
-```
 
 ## License
 

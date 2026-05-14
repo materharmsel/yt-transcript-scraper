@@ -27,3 +27,8 @@ Thumbs.db
 
 # Claude Code
 CLAUDE.md
+.claude/
+
+# Per-machine secrets / runtime state
+skill/cookies.txt
+skill/.potoken-url

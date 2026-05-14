@@ -77,28 +77,51 @@ These prevent common failure modes — follow them exactly.
 - **If the script's own output reports a real error** (a Python traceback, an `[err]` line, an HTTP 429), surface that to the user verbatim. Don't paraphrase it into a guess.
 - **Webchat YouTube rate-limiting**: if you hit repeated HTTP 429s in webchat, tell the user: this skill works more reliably in Claude Code or Claude Cowork because YouTube sees the user's own IP rather than Anthropic's shared egress.
 
+## When YouTube returns HTTP 429 repeatedly
+
+If `scrape.py` reports `HTTP Error 429: Too Many Requests` on multiple consecutive runs against different URLs, the user's session is **fingerprinted at the attestation layer**, not merely rate-limited per-hour. Waiting another hour will not help — the IP/session needs a Proof-of-Origin (PO) token to be accepted again.
+
+Tell the user (concise, in their language):
+
+> "YouTube blokt deze sessie op attestatie-niveau. Twee fixes (eenmalig):
+> 1. **PO-token server starten** (vereist Docker Desktop draaiend):
+>    ```powershell
+>    & "<repo>\scripts\setup-potoken.ps1"
+>    ```
+> 2. **Cookies van een burner Google-account** (verhoogt limiet, optioneel):
+>    Maak burner-account, log in via incognito, export cookies.txt, dan:
+>    ```powershell
+>    & "<repo>\scripts\import-cookies.ps1" -Path "<pad naar cookies.txt>"
+>    ```"
+
+The Windows queue worker (`worker.py`) already handles repeat 429s with:
+- a per-URL 4h cooldown stamp in `~/.claude/yt-queue/queue.tsv` (column 4),
+- global exponential backoff capped at 6h in `~/.claude/yt-queue/worker.state`,
+- automatic reset after >6h offline (so first boot/wake retry is unblocked).
+
+Manually re-running `worker.py` while backoff is active is a no-op — the log will show `backoff-skip: until <iso>`. Don't suggest brute-force retry loops.
+
 ## Step 6 — Queue 429-failed URLs (Windows Claude Code only)
 
-When `scrape.py` reports `HTTP Error 429: Too Many Requests` for one or more URLs in a batch, **do not** offer manual retry, `/schedule`, or `--workers 1` workarounds. Instead, queue them:
+When `scrape.py` reports `HTTP Error 429` for a URL during interactive scraping, queue it instead of asking the user to retry:
 
 1. Ensure `~/.claude/yt-queue/queue.tsv` exists (create empty if not). On Windows this is `$env:USERPROFILE\.claude\yt-queue\queue.tsv`.
-2. For each 429-failed URL, append one line: `<url>\t<absolute_output_dir>\t0` (tab-separated, ending with attempt-counter `0`).
-3. Tell the user concisely, e.g.:
-   > *"N URLs in de retry-queue gezet — verschijnen vanzelf in `<dir>` zodra YouTube de rate-limit lost (hourly retry via Task Scheduler)."*
+2. Append one tab-separated line per failed URL: `<url>\t<absolute_output_dir>\t0\t` (4 columns, last one empty = no cooldown yet).
+3. Tell the user briefly:
+   > *"N URLs in de retry-queue gezet — komen vanzelf in `<dir>` zodra de PO-token / cookies setup ze door YouTube heen laat (worker draait elk uur + bij logon)."*
 
-The user must have run `setup_task.ps1` once for the hourly drain to be active. If unsure, the user can verify with `Get-ScheduledTask -TaskName YtTranscriptQueueWorker`.
-
-**Applies only on Windows Claude Code.** On Cowork, webchat, or macOS/Linux Claude Code, fall back to the current behaviour: report the failure verbatim and let the user decide. The Task Scheduler component is Windows-only.
+Skip this on Cowork / webchat / macOS / Linux — the Task Scheduler component is Windows-only.
 
 ## Step 7 — Queue status check
 
-When the user asks "hoe staat het ermee", "what's in the queue", "any pending scrapes", or similar:
+When the user asks "hoe staat het ermee", "what's in the queue", or similar:
 
-1. `Read` `~/.claude/yt-queue/queue.tsv` → count pending URLs, group by `output_dir`.
+1. `Read` `~/.claude/yt-queue/queue.tsv` → count pending URLs, note any with a cooldown timestamp (column 4) in the future.
 2. `Read` `~/.claude/yt-queue/failed.tsv` → last ~10 permanently-failed URLs with their reason.
-3. `Read` `~/.claude/yt-queue/worker.log` (tail) → timestamp of the last run and its outcome.
+3. `Read` `~/.claude/yt-queue/worker.state` → current `consecutive_429_runs` and `next_run_not_before`.
+4. `Read` `~/.claude/yt-queue/worker.log` (tail) → last run timestamp + outcome.
 
-Summarise briefly. No subprocess calls needed — file reads only.
+Summarise briefly. No subprocess calls — file reads only.
 
 ## Example
 
